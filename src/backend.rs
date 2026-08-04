@@ -54,6 +54,14 @@ impl Backend {
         }
     }
 
+    /// Tracker name for UI labels, toasts and notifications.
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Jira(_) => "Jira",
+            Self::YouTrack(_) => "YouTrack",
+        }
+    }
+
     pub fn search(&self, query: &str) -> Result<Vec<Issue>, String> {
         match self {
             Self::Jira(c) => c.search(query),

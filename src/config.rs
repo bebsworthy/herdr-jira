@@ -229,7 +229,7 @@ impl Config {
             cfg.filters.push(Filter {
                 name: "My open issues".into(),
                 jql: if youtrack {
-                    "for: me #Unresolved sort by: updated desc".into()
+                    "assignee: me #Unresolved sort by: updated desc".into()
                 } else {
                     "assignee = currentUser() AND resolution = Unresolved ORDER BY updated DESC"
                         .into()
@@ -348,7 +348,7 @@ default_project = "APP"
         assert_eq!(cfg.youtrack().unwrap().base_url, "https://yt.acme.com");
         assert_eq!(cfg.resolve_token().unwrap(), "perm:x");
         assert_eq!(cfg.search.jql, default_search_query_youtrack());
-        assert_eq!(cfg.filters[0].jql, "for: me #Unresolved sort by: updated desc");
+        assert_eq!(cfg.filters[0].jql, "assignee: me #Unresolved sort by: updated desc");
         assert_eq!(cfg.filters[1].jql, "project: {project} sort by: updated desc");
         assert_eq!(cfg.expand_jql("project: {project}"), "project: APP");
     }

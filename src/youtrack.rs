@@ -111,12 +111,18 @@ impl YouTrackClient {
     fn parse_issue(&self, v: &Value) -> Issue {
         let key = v["idReadable"].as_str().unwrap_or("?").to_string();
         let state = custom_field(v, "State");
+        // `isResolved` sits on the value object; unwrap one level if the
+        // project models State as a multi-value field.
+        let resolved = match &state {
+            Value::Array(items) => items.first().and_then(|s| s["isResolved"].as_bool()),
+            other => other["isResolved"].as_bool(),
+        };
         let status = field_name(&state);
         Issue {
             url: format!("{}/issue/{}", self.base, key),
             key,
             summary: v["summary"].as_str().unwrap_or("").to_string(),
-            status_category: status_category(&status, state["isResolved"].as_bool()),
+            status_category: status_category(&status, resolved),
             status,
             issue_type: field_name(&custom_field(v, "Type")),
             priority: field_name(&custom_field(v, "Priority")),
@@ -205,17 +211,32 @@ fn custom_field(issue: &Value, name: &str) -> Value {
         .unwrap_or(Value::Null)
 }
 
-/// Enum-ish field values carry `name`; unset fields arrive as null.
+/// Custom field values are polymorphic: single-value fields arrive as an
+/// object, multi-value fields (Assignee, Subsystem, Sprints…) as an array of
+/// them, and unset fields as null or `[]`. Render each element with `label`
+/// and join, so a field that is single-valued in one project and multi-valued
+/// in another both display.
+fn join_values(v: &Value, label: fn(&Value) -> Option<&str>) -> String {
+    let names: Vec<&str> = match v {
+        Value::Array(items) => items.iter().filter_map(label).collect(),
+        other => label(other).into_iter().collect(),
+    };
+    if names.is_empty() {
+        "—".to_string()
+    } else {
+        names.join(", ")
+    }
+}
+
+/// Enum-ish field values carry `name`.
 fn field_name(v: &Value) -> String {
-    v["name"].as_str().unwrap_or("—").to_string()
+    join_values(v, |x| x["name"].as_str())
 }
 
 fn person(v: &Value) -> String {
-    v["fullName"]
-        .as_str()
-        .or_else(|| v["login"].as_str())
-        .unwrap_or("—")
-        .to_string()
+    join_values(v, |x| {
+        x["fullName"].as_str().or_else(|| x["login"].as_str())
+    })
 }
 
 /// Map a YouTrack state onto Jira's status categories, which is what the list
@@ -308,7 +329,7 @@ mod tests {
                 { "name": "State", "value": { "name": "In Progress", "isResolved": false } },
                 { "name": "Type", "value": { "name": "Bug" } },
                 { "name": "Priority", "value": { "name": "Critical" } },
-                { "name": "Assignee", "value": { "login": "ann", "fullName": "Ann Dev" } }
+                { "name": "Assignee", "value": [{ "login": "ann", "fullName": "Ann Dev" }] }
             ]
         })
     }
@@ -346,6 +367,32 @@ mod tests {
         assert_eq!(issue.assignee, "—");
         assert_eq!(issue.updated, "");
         assert!(issue.labels.is_empty());
+    }
+
+    #[test]
+    fn multi_value_fields_arrive_as_arrays() {
+        // Assignee, Subsystem and Sprints come back as arrays on a real
+        // instance even when they hold a single value.
+        let mut v = sample();
+        v["customFields"][3]["value"] = serde_json::json!([
+            { "login": "ann", "fullName": "Ann Dev" },
+            { "login": "bo", "fullName": "Bo Ops" }
+        ]);
+        assert_eq!(client().parse_issue(&v).assignee, "Ann Dev, Bo Ops");
+
+        // Empty array is an unset field, not a blank name.
+        v["customFields"][3]["value"] = serde_json::json!([]);
+        assert_eq!(client().parse_issue(&v).assignee, "—");
+    }
+
+    #[test]
+    fn state_as_array_still_resolves_category() {
+        let mut v = sample();
+        v["customFields"][0]["value"] =
+            serde_json::json!([{ "name": "Done", "isResolved": true }]);
+        let issue = client().parse_issue(&v);
+        assert_eq!(issue.status, "Done");
+        assert_eq!(issue.status_category, "done");
     }
 
     #[test]

@@ -149,6 +149,12 @@ impl App {
         app
     }
 
+    /// Tracker name for user-facing text; falls back to the crate's original
+    /// wording before a backend is built.
+    pub fn tracker_label(&self) -> &'static str {
+        self.client.as_ref().map_or("Jira", |c| c.label())
+    }
+
     pub fn reload_config(&mut self) {
         match Config::load() {
             Ok(cfg) => match Backend::new(&cfg) {
@@ -508,7 +514,7 @@ impl App {
                         self.loading_children.clear();
                         self.selected = self.selected.min(self.issues.len().saturating_sub(1));
                     }
-                    Err(e) => self.toast(format!("Jira: {e}"), true),
+                    Err(e) => self.toast(format!("{}: {e}", self.tracker_label()), true),
                 }
             }
             Resp::Transitions { key, result } => {
@@ -585,7 +591,7 @@ impl App {
             Resp::Delegated { key, label, result } => match result {
                 Ok(()) => {
                     self.toast(format!("{key} delegated to {label}"), false);
-                    herdr::notify(&format!("Jira {key} delegated to {label}"));
+                    herdr::notify(&format!("{} {key} delegated to {label}", self.tracker_label()));
                 }
                 Err(e) => self.toast(format!("delegate {key}: {e}"), true),
             },
