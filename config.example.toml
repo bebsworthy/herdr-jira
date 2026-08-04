@@ -5,6 +5,9 @@
 #   cp config.example.toml "$(herdr plugin config-dir herdr-jira)/config.toml"
 #
 # The running pane reloads the config on `R` (capital R).
+#
+# Configure exactly one tracker: [jira] or [youtrack]. See the [youtrack]
+# block near the bottom of this file for the YouTrack equivalent.
 
 [jira]
 # Base URL of your Jira instance (Cloud or Server/Data Center), no trailing slash.
@@ -114,3 +117,37 @@ startup_delay_ms = 1500
 
 # Then wait up to this many ms for the agent to report idle (0 = skip).
 wait_ready_ms = 30000
+
+
+# ---------------------------------------------------------------------------
+# YouTrack
+# ---------------------------------------------------------------------------
+# Use this INSTEAD of [jira] — configure exactly one tracker, not both.
+# Filters and search then take YouTrack query syntax rather than JQL; the
+# `jql =` key is still accepted as an alias for `query =`.
+#
+# [youtrack]
+# Base URL of your YouTrack instance, no trailing slash and no /api suffix.
+# InCloud looks like https://yourcompany.youtrack.cloud
+# base_url = "https://youtrack.yourcompany.com"
+#
+# Permanent token (Profile -> Account Security -> Authentication -> New token).
+# YouTrack has no basic-auth equivalent, so there is no `auth`/`email` here.
+# api_token = "perm:..."
+# ...or (recommended) have a command print it:
+# api_token_cmd = "secret-tool lookup service youtrack-api-token"
+#
+# default_project = "PROJ"
+# max_results = 50
+#
+# [[filters]]
+# name = "My open issues"
+# query = "for: me #Unresolved sort by: updated desc"
+#
+# [[filters]]
+# name = "Project board"
+# query = "project: {project} #Unresolved sort by: updated desc"
+#
+# [search]
+# {query} is replaced with what you type after `/`.
+# query = "{query} sort by: updated desc"

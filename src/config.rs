@@ -6,9 +6,14 @@ use serde::Deserialize;
 use std::path::PathBuf;
 use std::process::Command;
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct Config {
-    pub jira: JiraConfig,
+    /// Exactly one tracker section must be present. `[jira]` stays the
+    /// historical default; `[youtrack]` selects the YouTrack backend.
+    #[serde(default)]
+    pub jira: Option<JiraConfig>,
+    #[serde(default)]
+    pub youtrack: Option<YouTrackConfig>,
     #[serde(default)]
     pub filters: Vec<Filter>,
     #[serde(default)]
@@ -34,15 +39,33 @@ pub struct JiraConfig {
     pub max_results: u32,
 }
 
+/// YouTrack authenticates with permanent tokens only, so there is no `auth`
+/// or `email` knob here; the rest mirrors [`JiraConfig`].
+#[derive(Debug, Clone, Deserialize)]
+pub struct YouTrackConfig {
+    pub base_url: String,
+    #[serde(default)]
+    pub api_token: String,
+    #[serde(default)]
+    pub api_token_cmd: String,
+    #[serde(default)]
+    pub default_project: String,
+    #[serde(default = "default_max_results")]
+    pub max_results: u32,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct Filter {
     pub name: String,
+    /// The tracker query. `query` is the YouTrack-native spelling; `jql` is
+    /// kept as the alias so existing Jira configs load unchanged.
+    #[serde(alias = "query")]
     pub jql: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct SearchConfig {
-    #[serde(default = "default_search_jql")]
+    #[serde(default = "default_search_jql", alias = "query")]
     pub jql: String,
 }
 
@@ -124,6 +147,9 @@ fn default_max_results() -> u32 {
 fn default_search_jql() -> String {
     r#"text ~ "{query}" ORDER BY updated DESC"#.into()
 }
+fn default_search_query_youtrack() -> String {
+    "{query} sort by: updated desc".into()
+}
 fn default_true() -> bool {
     true
 }
@@ -152,7 +178,7 @@ fn default_spawn_agents() -> Vec<SpawnAgent> {
         .collect()
 }
 fn default_prompt() -> String {
-    "You are asked to work on Jira issue {key}: {summary}\n\n\
+    "You are asked to work on issue {key}: {summary}\n\n\
      Link: {url}\n\nDescription:\n{description}\n\n\
      Please analyze the issue, implement what it describes, and summarize \
      what you changed when you are done."
@@ -174,43 +200,94 @@ impl Config {
         let path = config_path();
         let raw = std::fs::read_to_string(&path).map_err(|e| {
             format!(
-                "cannot read config {}: {e}\n\ncopy config.example.toml there and fill in your Jira credentials",
+                "cannot read config {}: {e}\n\ncopy config.example.toml there and fill in your tracker credentials",
                 path.display()
             )
         })?;
+        Self::from_toml(&raw).map_err(|e| format!("{} : {e}", path.display()))
+    }
+
+    /// Parse and normalise config text. Split out from `load` so the
+    /// per-tracker defaulting is testable without touching the filesystem.
+    pub fn from_toml(raw: &str) -> Result<Self, String> {
         let mut cfg: Config =
-            toml::from_str(&raw).map_err(|e| format!("invalid config {}: {e}", path.display()))?;
-        cfg.jira.base_url = cfg.jira.base_url.trim_end_matches('/').to_string();
+            toml::from_str(raw).map_err(|e| format!("invalid config: {e}"))?;
+        if let Some(jira) = cfg.jira.as_mut() {
+            jira.base_url = jira.base_url.trim_end_matches('/').to_string();
+        }
+        if let Some(yt) = cfg.youtrack.as_mut() {
+            yt.base_url = yt.base_url.trim_end_matches('/').to_string();
+        }
+        // Query syntax is tracker-specific, so the built-in search and starter
+        // filters differ per backend. The search default is only replaced when
+        // it is still the serde default — an explicit value always wins.
+        let youtrack = cfg.youtrack.is_some();
+        if youtrack && cfg.search.jql == default_search_jql() {
+            cfg.search.jql = default_search_query_youtrack();
+        }
         if cfg.filters.is_empty() {
             cfg.filters.push(Filter {
                 name: "My open issues".into(),
-                jql: "assignee = currentUser() AND resolution = Unresolved ORDER BY updated DESC"
-                    .into(),
+                jql: if youtrack {
+                    "for: me #Unresolved sort by: updated desc".into()
+                } else {
+                    "assignee = currentUser() AND resolution = Unresolved ORDER BY updated DESC"
+                        .into()
+                },
             });
-            if !cfg.jira.default_project.is_empty() {
+            let project = cfg.default_project().to_string();
+            if !project.is_empty() {
                 cfg.filters.push(Filter {
-                    name: format!("Project {}", cfg.jira.default_project),
-                    jql: "project = {project} ORDER BY updated DESC".into(),
+                    name: format!("Project {project}"),
+                    jql: if youtrack {
+                        "project: {project} sort by: updated desc".into()
+                    } else {
+                        "project = {project} ORDER BY updated DESC".into()
+                    },
                 });
             }
         }
         Ok(cfg)
     }
 
-    /// Expand {project} in a JQL template.
-    pub fn expand_jql(&self, template: &str) -> String {
-        template.replace("{project}", &self.jira.default_project)
+    pub fn jira(&self) -> Result<&JiraConfig, String> {
+        self.jira.as_ref().ok_or_else(|| "no [jira] section".into())
     }
 
-    /// Resolve the API token: inline value wins, else run `api_token_cmd`.
+    pub fn youtrack(&self) -> Result<&YouTrackConfig, String> {
+        self.youtrack
+            .as_ref()
+            .ok_or_else(|| "no [youtrack] section".into())
+    }
+
+    pub fn default_project(&self) -> &str {
+        match (&self.jira, &self.youtrack) {
+            (Some(j), _) => &j.default_project,
+            (_, Some(y)) => &y.default_project,
+            _ => "",
+        }
+    }
+
+    /// Expand {project} in a query template.
+    pub fn expand_jql(&self, template: &str) -> String {
+        template.replace("{project}", self.default_project())
+    }
+
+    /// Resolve the API token from whichever tracker section is configured:
+    /// inline value wins, else run `api_token_cmd`.
     pub fn resolve_token(&self) -> Result<String, String> {
-        let inline = self.jira.api_token.trim();
+        let (inline, cmd, section) = match (&self.jira, &self.youtrack) {
+            (Some(j), _) => (j.api_token.trim(), j.api_token_cmd.trim(), "jira"),
+            (_, Some(y)) => (y.api_token.trim(), y.api_token_cmd.trim(), "youtrack"),
+            _ => return Err("no tracker section configured".into()),
+        };
         if !inline.is_empty() {
             return Ok(inline.to_string());
         }
-        let cmd = self.jira.api_token_cmd.trim();
         if cmd.is_empty() {
-            return Err("no api_token or api_token_cmd set in [jira] config".into());
+            return Err(format!(
+                "no api_token or api_token_cmd set in [{section}] config"
+            ));
         }
         let out = Command::new("sh")
             .arg("-c")
@@ -229,5 +306,75 @@ impl Config {
             return Err("api_token_cmd produced no output".into());
         }
         Ok(token)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const JIRA: &str = r#"
+[jira]
+base_url = "https://acme.atlassian.net/"
+email = "a@b.c"
+api_token = "t"
+default_project = "PROJ"
+"#;
+
+    const YOUTRACK: &str = r#"
+[youtrack]
+base_url = "https://yt.acme.com/"
+api_token = "perm:x"
+default_project = "APP"
+"#;
+
+    #[test]
+    fn existing_jira_config_still_loads_unchanged() {
+        let cfg = Config::from_toml(JIRA).unwrap();
+        let jira = cfg.jira().unwrap();
+        assert_eq!(jira.base_url, "https://acme.atlassian.net"); // trailing / trimmed
+        assert_eq!(jira.auth, "basic"); // default preserved
+        assert_eq!(cfg.resolve_token().unwrap(), "t");
+        assert_eq!(cfg.search.jql, default_search_jql());
+        assert_eq!(cfg.default_project(), "PROJ");
+        // Starter filters keep JQL syntax.
+        assert!(cfg.filters[0].jql.contains("currentUser()"));
+        assert_eq!(cfg.expand_jql("project = {project}"), "project = PROJ");
+    }
+
+    #[test]
+    fn youtrack_config_defaults_to_youtrack_syntax() {
+        let cfg = Config::from_toml(YOUTRACK).unwrap();
+        assert_eq!(cfg.youtrack().unwrap().base_url, "https://yt.acme.com");
+        assert_eq!(cfg.resolve_token().unwrap(), "perm:x");
+        assert_eq!(cfg.search.jql, default_search_query_youtrack());
+        assert_eq!(cfg.filters[0].jql, "for: me #Unresolved sort by: updated desc");
+        assert_eq!(cfg.filters[1].jql, "project: {project} sort by: updated desc");
+        assert_eq!(cfg.expand_jql("project: {project}"), "project: APP");
+    }
+
+    #[test]
+    fn explicit_search_query_is_not_overridden() {
+        let raw = format!("{YOUTRACK}\n[search]\nquery = \"summary: {{query}}\"\n");
+        let cfg = Config::from_toml(&raw).unwrap();
+        assert_eq!(cfg.search.jql, "summary: {query}");
+    }
+
+    #[test]
+    fn filter_accepts_both_query_and_jql_keys() {
+        let raw = format!("{YOUTRACK}\n[[filters]]\nname = \"A\"\nquery = \"#Unresolved\"\n");
+        let cfg = Config::from_toml(&raw).unwrap();
+        assert_eq!(cfg.filters[0].jql, "#Unresolved");
+
+        let raw = format!("{JIRA}\n[[filters]]\nname = \"A\"\njql = \"project = X\"\n");
+        let cfg = Config::from_toml(&raw).unwrap();
+        assert_eq!(cfg.filters[0].jql, "project = X");
+    }
+
+    #[test]
+    fn missing_token_names_the_configured_section() {
+        let cfg = Config::from_toml("[youtrack]\nbase_url = \"https://yt\"\n").unwrap();
+        let err = cfg.resolve_token().unwrap_err();
+        assert!(err.contains("[youtrack]"), "{err}");
     }
 }

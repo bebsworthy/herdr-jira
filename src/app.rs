@@ -3,7 +3,7 @@
 
 use crate::config::{Config, SpawnAgent};
 use crate::herdr::{self, HerdrAgent, HerdrWorkspace, StartAgentOpts};
-use crate::jira::{Issue, JiraClient, Transition};
+use crate::backend::{Backend, Issue, Transition};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -64,7 +64,7 @@ pub fn is_epic(issue: &Issue) -> bool {
 
 pub struct App {
     pub cfg: Config,
-    pub client: Option<Arc<JiraClient>>,
+    pub client: Option<Arc<Backend>>,
     pub tx: Sender<Resp>,
 
     pub view: View,
@@ -112,20 +112,8 @@ pub struct App {
 impl App {
     pub fn new(tx: Sender<Resp>) -> Self {
         let mut app = Self {
-            cfg: Config {
-                jira: crate::config::JiraConfig {
-                    base_url: String::new(),
-                    auth: "basic".into(),
-                    email: String::new(),
-                    api_token: String::new(),
-                    api_token_cmd: String::new(),
-                    default_project: String::new(),
-                    max_results: 50,
-                },
-                filters: vec![],
-                search: Default::default(),
-                delegate: Default::default(),
-            },
+            // Placeholder until `reload_config` runs below.
+            cfg: Config::default(),
             client: None,
             tx,
             view: View::List,
@@ -163,7 +151,7 @@ impl App {
 
     pub fn reload_config(&mut self) {
         match Config::load() {
-            Ok(cfg) => match JiraClient::new(&cfg) {
+            Ok(cfg) => match Backend::new(&cfg) {
                 Ok(client) => {
                     self.cfg = cfg;
                     self.client = Some(Arc::new(client));
@@ -279,11 +267,7 @@ impl App {
         self.toast(format!("loading issues in {key}…"), false);
         let tx = self.tx.clone();
         std::thread::spawn(move || {
-            // Jira Cloud links children via `parent`; classic Server/DC epics
-            // use the "Epic Link" field. Try both.
-            let result = client
-                .search(&format!("parent = {key} ORDER BY created ASC"))
-                .or_else(|_| client.search(&format!("\"Epic Link\" = {key} ORDER BY created ASC")));
+            let result = client.children(&key);
             let _ = tx.send(Resp::Children { epic: key, result });
         });
     }

@@ -7,31 +7,9 @@
 //! - the v2 API returns descriptions as plain text on Server/DC, but some Cloud
 //!   responses carry Atlassian Document Format (ADF) objects — both are handled.
 
+use crate::backend::{Issue, Transition};
 use base64::Engine;
 use serde_json::Value;
-
-#[derive(Debug, Clone)]
-pub struct Issue {
-    pub key: String,
-    pub summary: String,
-    pub status: String,
-    pub status_category: String, // "new" | "indeterminate" | "done"
-    pub issue_type: String,
-    pub priority: String,
-    pub assignee: String,
-    pub reporter: String,
-    pub updated: String,
-    pub labels: Vec<String>,
-    pub description: String,
-    pub url: String,
-}
-
-#[derive(Debug, Clone)]
-pub struct Transition {
-    pub id: String,
-    pub name: String,
-    pub to_status: String,
-}
 
 #[derive(Clone)]
 pub struct JiraClient {
@@ -45,14 +23,15 @@ const FIELDS: &str = "summary,status,issuetype,priority,assignee,reporter,update
 
 impl JiraClient {
     pub fn new(cfg: &crate::config::Config) -> Result<Self, String> {
+        let jira = cfg.jira()?;
         let token = cfg.resolve_token()?;
-        let auth_header = match cfg.jira.auth.as_str() {
+        let auth_header = match jira.auth.as_str() {
             "bearer" => format!("Bearer {token}"),
             "basic" => {
-                if cfg.jira.email.trim().is_empty() {
+                if jira.email.trim().is_empty() {
                     return Err("auth = \"basic\" requires [jira].email".into());
                 }
-                let creds = format!("{}:{}", cfg.jira.email.trim(), token);
+                let creds = format!("{}:{}", jira.email.trim(), token);
                 format!(
                     "Basic {}",
                     base64::engine::general_purpose::STANDARD.encode(creds)
@@ -61,9 +40,9 @@ impl JiraClient {
             other => return Err(format!("unknown [jira].auth \"{other}\" (use basic|bearer)")),
         };
         Ok(Self {
-            base: cfg.jira.base_url.clone(),
+            base: jira.base_url.clone(),
             auth_header,
-            max_results: cfg.jira.max_results.max(1),
+            max_results: jira.max_results.max(1),
             agent: ureq::AgentBuilder::new()
                 .timeout(std::time::Duration::from_secs(20))
                 .build(),
@@ -170,6 +149,13 @@ impl JiraClient {
                 .unwrap_or_default(),
             description: description_text(&f["description"]),
         }
+    }
+
+    /// Jira Cloud links children via `parent`; classic Server/DC epics use
+    /// the "Epic Link" field. Try both.
+    pub fn children(&self, key: &str) -> Result<Vec<Issue>, String> {
+        self.search(&format!("parent = {key} ORDER BY created ASC"))
+            .or_else(|_| self.search(&format!("\"Epic Link\" = {key} ORDER BY created ASC")))
     }
 
     pub fn transitions(&self, key: &str) -> Result<Vec<Transition>, String> {
