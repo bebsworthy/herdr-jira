@@ -461,12 +461,67 @@ pub fn send_to_agent(
     } else {
         agent.target.clone()
     };
+    // Only an agent sitting idle can be observed to start working, which is
+    // how the submit below confirms itself. Sample before typing.
+    let was_idle = agent_status(&pane).as_deref() == Some("idle");
+
     run(&["pane", "send-text", &pane, text])?;
-    if submit {
-        std::thread::sleep(std::time::Duration::from_millis(submit_delay_ms));
-        run(&["pane", "send-keys", &pane, "Enter"])?;
+    if !submit {
+        return Ok(());
     }
-    Ok(())
+    std::thread::sleep(std::time::Duration::from_millis(submit_delay_ms));
+
+    if !was_idle {
+        run(&["pane", "send-keys", &pane, "Enter"])?;
+        return Ok(());
+    }
+
+    // A prompt this size arrives as one bracketed paste, and the agent CLI is
+    // often still consuming it when Enter lands — the keystroke is then taken
+    // as part of the pasted text instead of submitting it, and the prompt just
+    // sits in the input box. Nothing in the response says so, so confirm by
+    // watching the agent leave idle, and press Enter again if it did not.
+    // A surplus Enter only submits an empty prompt, which agent CLIs ignore.
+    for attempt in 0..SUBMIT_ATTEMPTS {
+        run(&["pane", "send-keys", &pane, "Enter"])?;
+        if wait_agent_leaves_idle(&pane, SUBMIT_CONFIRM_MS) {
+            return Ok(());
+        }
+        if attempt + 1 < SUBMIT_ATTEMPTS {
+            std::thread::sleep(std::time::Duration::from_millis(submit_delay_ms));
+        }
+    }
+    Err(format!(
+        "{} accepted the prompt but did not submit it — press Enter in that pane",
+        agent.label
+    ))
+}
+
+/// How many times to press Enter before giving up on the agent submitting.
+const SUBMIT_ATTEMPTS: u32 = 3;
+/// How long to watch for the agent to start working after each Enter.
+const SUBMIT_CONFIRM_MS: u64 = 4000;
+
+/// Current `agent_status` of a target, or `None` if it is not an agent.
+fn agent_status(target: &str) -> Option<String> {
+    let v = run(&["agent", "get", target]).ok()?;
+    v["result"]["agent"]["agent_status"]
+        .as_str()
+        .map(str::to_string)
+}
+
+/// Whether the agent starts working within `timeout_ms`. A fast agent can
+/// answer and fall back to idle inside the window, so a status that is merely
+/// *different* also counts.
+fn wait_agent_leaves_idle(target: &str, timeout_ms: u64) -> bool {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(timeout_ms);
+    while std::time::Instant::now() < deadline {
+        match agent_status(target).as_deref() {
+            Some("idle") | None => std::thread::sleep(std::time::Duration::from_millis(200)),
+            Some(_) => return true,
+        }
+    }
+    false
 }
 
 /// Start a new agent, wait until it looks ready, then send the prompt.
