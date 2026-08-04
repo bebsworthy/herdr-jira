@@ -63,10 +63,11 @@ fn type_style(issue_type: &str) -> Style {
 }
 
 fn draw_list(f: &mut Frame, app: &App, area: Rect) {
+    let tracker = app.tracker_label();
     let title = if app.current_title.is_empty() {
-        "Jira".to_string()
+        tracker.to_string()
     } else {
-        format!("Jira — {} ({})", app.current_title, app.issues.len())
+        format!("{tracker} — {} ({})", app.current_title, app.issues.len())
     };
     let suffix = if app.loading { "  ⟳ loading…" } else { "" };
     let block = Block::default()
