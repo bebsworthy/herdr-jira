@@ -390,7 +390,7 @@ pub fn wait_agent_status(target: &str, status: &str, timeout_ms: u64) -> Result<
         "agent",
         "wait",
         target,
-        "--status",
+        "--until",
         status,
         "--timeout",
         &timeout_ms.to_string(),
