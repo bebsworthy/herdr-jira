@@ -383,9 +383,33 @@ pub fn start_agent(opts: &StartAgentOpts) -> Result<HerdrAgent, String> {
     })
 }
 
-/// Block until the agent reports the given status (or timeout). Best-effort:
-/// callers may ignore errors when a fallback delay is enough.
+/// Block until `target` is an agent that reports `status`, or the budget runs
+/// out.
+///
+/// Two steps, because `tab` placement starts the agent with `pane run` — a
+/// plain shell command — and herdr needs ~1s to notice a coding agent is now
+/// running there. Until it does, `agent wait` fails immediately with
+/// `agent_not_found` rather than blocking, so a single call returns long
+/// before the CLI can accept input.
 pub fn wait_agent_status(target: &str, status: &str, timeout_ms: u64) -> Result<(), String> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(timeout_ms);
+    let remaining = || -> u64 {
+        deadline
+            .saturating_duration_since(std::time::Instant::now())
+            .as_millis() as u64
+    };
+
+    while run(&["agent", "get", target]).is_err() {
+        if remaining() == 0 {
+            return Err(format!("timed out waiting for an agent in {target}"));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+
+    let left = remaining();
+    if left == 0 {
+        return Err(format!("timed out waiting for {target} to be {status}"));
+    }
     run(&[
         "agent",
         "wait",
@@ -393,7 +417,7 @@ pub fn wait_agent_status(target: &str, status: &str, timeout_ms: u64) -> Result<
         "--until",
         status,
         "--timeout",
-        &timeout_ms.to_string(),
+        &left.to_string(),
     ])?;
     Ok(())
 }
@@ -441,15 +465,21 @@ pub fn start_and_delegate(
         std::thread::sleep(std::time::Duration::from_millis(startup_delay_ms));
     }
     if wait_ready_ms > 0 {
-        // Best-effort: many agents flip to idle when the prompt is ready.
-        // Prefer pane_id (always valid after tab-create flow); then name.
+        // Agents flip to idle once their prompt accepts input. Prefer pane_id
+        // (always valid after the tab-create flow); fall back to the name.
+        //
+        // Not best-effort: `startup_delay_ms` alone is nowhere near enough for
+        // a cold agent CLI, so giving up here means typing the prompt into a
+        // boot screen, where it is silently swallowed. A failed delegate the
+        // user can see beats a prompt that vanishes.
         let waited = if !agent.pane_id.is_empty() {
             wait_agent_status(&agent.pane_id, "idle", wait_ready_ms)
         } else {
-            Err("no pane".into())
+            Err("agent reported no pane".into())
         };
-        if waited.is_err() {
-            let _ = wait_agent_status(&agent.target, "idle", wait_ready_ms);
+        if let Err(pane_err) = waited {
+            wait_agent_status(&agent.target, "idle", wait_ready_ms)
+                .map_err(|e| format!("{} is not ready ({pane_err}; {e})", opts.name))?;
         }
     }
     // Prefer pane_id for send when present — works before agent detection
