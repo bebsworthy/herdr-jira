@@ -119,6 +119,38 @@ security add-generic-password -s jira-api-token -a "$USER" -w '<TOKEN>'
 
 The running pane reloads the config on `R`.
 
+### YouTrack
+
+Swap the `[jira]` block for `[youtrack]` — configure exactly one tracker, not
+both. Filters and search then take YouTrack query syntax instead of JQL (the
+`jql =` key stays accepted as an alias for `query =`):
+
+```toml
+[youtrack]
+base_url = "https://youtrack.yourcompany.com"   # no trailing slash, no /api
+api_token = "perm:..."                          # or api_token_cmd
+default_project = "PROJ"
+
+[[filters]]
+name = "My open issues"
+query = "for: me #Unresolved sort by: updated desc"
+```
+
+YouTrack authenticates with permanent tokens only (Profile → Account Security →
+Authentication → New token), so there is no `auth` or `email` setting.
+
+Two behaviours differ from Jira, both because YouTrack has no equivalent:
+
+- **Status changes** set the `State` field via a command rather than picking a
+  transition, so `s` lists every value in the project's State bundle rather
+  than only the ones legal from the current state.
+- **Status colours** key off Jira's new/indeterminate/done categories. YouTrack
+  only marks a state resolved, so resolved states colour as done and the
+  open/in-progress split is inferred from conventional state names
+  (`Open`, `Submitted`, `Backlog`, `To Do`, `Planned`, `New`).
+
+Epic expansion uses the Subtask link type (`subtask of: KEY`).
+
 ## Open the pane
 
 From the herdr action palette: **Jira: open (split)** or **Jira: open (tab)** —
