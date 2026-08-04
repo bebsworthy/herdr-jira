@@ -72,6 +72,24 @@ fn run_owned(args: &[String]) -> Result<Value, String> {
 }
 
 /// List agent panes visible to herdr, excluding our own pane.
+/// Working directory of a workspace, as the cwd of its focused pane (falling
+/// back to the first pane that reports one). herdr has no workspace-level cwd;
+/// this is the closest thing and is what the user means by "where this
+/// workspace is".
+pub fn workspace_cwd(workspace_id: &str) -> Option<String> {
+    let v = run(&["pane", "list", "--workspace", workspace_id]).ok()?;
+    let panes = v["result"]["panes"].as_array()?;
+    fn cwd(p: &Value) -> Option<&str> {
+        p["cwd"].as_str().filter(|c| !c.is_empty())
+    }
+    panes
+        .iter()
+        .find(|p| p["focused"].as_bool().unwrap_or(false))
+        .and_then(cwd)
+        .or_else(|| panes.iter().find_map(cwd))
+        .map(str::to_string)
+}
+
 pub fn list_agents() -> Result<Vec<HerdrAgent>, String> {
     let v = run(&["agent", "list"])?;
     let own_pane = std::env::var("HERDR_PANE_ID").unwrap_or_default();

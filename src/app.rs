@@ -369,7 +369,13 @@ impl App {
     }
 
     fn open_new_agent_cwd_picker(&mut self) {
-        self.cwd_choices = collect_cwd_choices(&self.cfg, &self.agents);
+        // The chosen workspace's own cwd is the most likely answer, so it goes
+        // first — ahead of `default_cwd` and the running agents' dirs.
+        let ws_cwd = self
+            .pending_workspace
+            .as_ref()
+            .and_then(|w| herdr::workspace_cwd(&w.id));
+        self.cwd_choices = collect_cwd_choices(&self.cfg, &self.agents, ws_cwd.as_deref());
         self.picker_sel = 0;
         self.view = View::NewAgentCwdPicker;
     }
@@ -1073,9 +1079,14 @@ pub fn build_prompt(cfg: &Config, issue: &Issue) -> String {
         .to_string()
 }
 
-/// Build cwd options: configured default, unique cwds from running agents,
-/// then common parents. Paths are stored expanded.
-fn collect_cwd_choices(cfg: &Config, agents: &[HerdrAgent]) -> Vec<String> {
+/// Build cwd options: the target workspace's own cwd, configured default,
+/// unique cwds from running agents, then common parents. Paths are stored
+/// expanded.
+fn collect_cwd_choices(
+    cfg: &Config,
+    agents: &[HerdrAgent],
+    workspace_cwd: Option<&str>,
+) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut push = |raw: &str| {
         let p = herdr::expand_path(raw);
@@ -1087,6 +1098,9 @@ fn collect_cwd_choices(cfg: &Config, agents: &[HerdrAgent]) -> Vec<String> {
         }
     };
 
+    if let Some(ws) = workspace_cwd {
+        push(ws);
+    }
     if !cfg.delegate.default_cwd.trim().is_empty() {
         push(&cfg.delegate.default_cwd);
     }
