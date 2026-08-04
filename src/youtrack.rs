@@ -190,12 +190,13 @@ impl YouTrackClient {
     }
 }
 
-/// `State: {In Progress}` — braces are required for values containing spaces
-/// and harmless for those that do not, so they are always applied. A literal
-/// `}` would end the value early; YouTrack has no escape for it, so it is
-/// dropped rather than silently targeting the wrong state.
+/// `State In Progress` — command syntax, which is not the query syntax used
+/// for filters: a command takes the value bare and matches it greedily to the
+/// end of the field. The `Field: value` and `{braced value}` forms are query
+/// syntax and are rejected here with "State expected: {...}". Multi-word
+/// values and apostrophes ("Won't fix") need no quoting.
 fn state_command(state: &str) -> String {
-    format!("State: {{{}}}", state.replace('}', ""))
+    format!("State {state}")
 }
 
 /// Pull one custom field's `value` out of the flat `customFields` array.
@@ -404,9 +405,11 @@ mod tests {
     }
 
     #[test]
-    fn state_command_braces_and_strips() {
-        assert_eq!(state_command("In Progress"), "State: {In Progress}");
-        assert_eq!(state_command("we{ir}d"), "State: {we{ird}");
+    fn state_command_uses_bare_command_syntax() {
+        // Query syntax (`State: {In Progress}`) is rejected by /api/commands.
+        assert_eq!(state_command("In Progress"), "State In Progress");
+        assert_eq!(state_command("Won't fix"), "State Won't fix");
+        assert_eq!(state_command("Submitted"), "State Submitted");
     }
 
     #[test]
