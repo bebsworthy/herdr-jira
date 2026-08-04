@@ -399,31 +399,30 @@ pub fn wait_agent_status(target: &str, status: &str, timeout_ms: u64) -> Result<
 }
 
 /// Send `text` to an agent; optionally press Enter after a short delay so the
-/// agent CLI submits the prompt. `agent send` writes literal text (newlines
-/// insert line breaks in agent CLIs, they do not submit).
+/// agent CLI submits the prompt.
+///
+/// The text goes in via `pane send-text`, which writes literal bytes and does
+/// not submit — the prompt is multi-line and a newline submits in most agent
+/// CLIs, so Enter has to be a separate keystroke after the whole prompt has
+/// landed. `agent send` did the same job but herdr 0.7.5 removed it, so both
+/// halves now address the pane rather than the agent.
 pub fn send_to_agent(
     agent: &HerdrAgent,
     text: &str,
     submit: bool,
     submit_delay_ms: u64,
 ) -> Result<(), String> {
-    run(&["agent", "send", &agent.target, text])?;
+    // pane_id may be unknown after a partial start response; the agent target
+    // is accepted as a pane alias in that case.
+    let pane = if !agent.pane_id.is_empty() {
+        agent.pane_id.clone()
+    } else {
+        agent.target.clone()
+    };
+    run(&["pane", "send-text", &pane, text])?;
     if submit {
         std::thread::sleep(std::time::Duration::from_millis(submit_delay_ms));
-        let pane = if !agent.pane_id.is_empty() {
-            agent.pane_id.clone()
-        } else {
-            // pane_id may be unknown after a partial start response; target
-            // often also works for send-keys via agent identity.
-            agent.target.clone()
-        };
-        // Prefer pane send-keys; if that fails (unknown pane), try agent wait
-        // path is already done — fall through with error from send-keys.
-        if let Err(e) = run(&["pane", "send-keys", &pane, "Enter"]) {
-            // Some targets accept the agent name as a pane alias; last resort
-            // re-send with a trailing newline is not possible via agent send.
-            return Err(e);
-        }
+        run(&["pane", "send-keys", &pane, "Enter"])?;
     }
     Ok(())
 }
